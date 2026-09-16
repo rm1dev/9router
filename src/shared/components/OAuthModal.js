@@ -374,7 +374,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
       // Authorization code flow - build redirect URI (some providers require fixed ports)
       const appPort = window.location.port || (window.location.protocol === "https:" ? "443" : "80");
       let redirectUri;
-      if (provider === "codex") {
+      if (provider === "codex" || provider === "gapgpt") {
         redirectUri = "http://localhost:1455/auth/callback";
       } else if (provider === "chatgpt") {
         redirectUri = "http://127.0.0.1:1456/auth/callback";
@@ -466,11 +466,39 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         }
       }
 
-      setAuthData({ ...data, redirectUri, codexServerSide, xaiServerSide, chatgptServerSide });
+      // GapGPT: same fixed-port server-side proxy pattern as codex (shares port 1455)
+      let gapgptProxyActive = false;
+      let gapgptServerSide = false;
+      if (provider === "gapgpt") {
+        try {
+          const proxyUrl = new URL(`/api/oauth/gapgpt/start-proxy`, window.location.origin);
+          proxyUrl.searchParams.set("app_port", appPort);
+          proxyUrl.searchParams.set("state", data.state);
+          proxyUrl.searchParams.set("code_verifier", data.codeVerifier);
+          proxyUrl.searchParams.set("redirect_uri", redirectUri);
+          const proxyRes = await fetch(proxyUrl.toString());
+          const proxyData = await proxyRes.json();
+          gapgptProxyActive = proxyData.success;
+          gapgptServerSide = !!proxyData.serverSide;
+          if (!gapgptProxyActive && proxyData.reason === "port_busy") {
+            throw new Error("Port 1455 in use; close the conflicting process and retry");
+          }
+        } catch (e) {
+          if (e?.message) throw e;
+          gapgptProxyActive = false;
+        }
+      }
+
+      setAuthData({ ...data, redirectUri, codexServerSide, xaiServerSide, chatgptServerSide, gapgptServerSide });
 
       // Take ownership of server-side proxies so close stops them exactly once
       // (replaces the per-provider stop branches; same behavior, one ledger).
-      if ((provider === "codex" && codexProxyActive) || (provider === "xai" && xaiProxyActive) || (provider === "chatgpt" && chatgptServerSide)) {
+      if (
+        (provider === "codex" && codexProxyActive) ||
+        (provider === "xai" && xaiProxyActive) ||
+        (provider === "chatgpt" && chatgptServerSide) ||
+        (provider === "gapgpt" && gapgptProxyActive)
+      ) {
         flowRef.current.proxyStarted = true;
         flowRef.current.proxyProvider = provider;
         flowRef.current.stopSent = false;
@@ -500,13 +528,13 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         if (!popupRef.current) {
           setStep("input");
         }
-      } else if (provider === "chatgpt" && chatgptServerSide) {
+      } else if ((provider === "chatgpt" && chatgptServerSide) || (provider === "gapgpt" && gapgptProxyActive)) {
         setStep("waiting");
         popupRef.current = window.open(data.authUrl, "oauth_popup", "width=600,height=700");
         if (!popupRef.current) {
           setStep("input");
         }
-      } else if (!isLocalhost || provider === "codex" || provider === "xai" || provider === "chatgpt") {
+      } else if (!isLocalhost || provider === "codex" || provider === "xai" || provider === "chatgpt" || provider === "gapgpt") {
         // Non-localhost or proxy failed: manual input mode
         setStep("input");
         window.open(data.authUrl, "_blank");
@@ -581,6 +609,8 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         ? "xai"
         : authData?.chatgptServerSide
           ? "chatgpt"
+          : authData?.gapgptServerSide
+            ? "gapgpt"
           : authData?.proxyProvider
             ? authData.proxyProvider
             : null;

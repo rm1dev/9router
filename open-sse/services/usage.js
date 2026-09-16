@@ -33,6 +33,7 @@ import { getSyntheticUsage } from "./usage/synthetic.js";
 import { getGoogleAiPlanUsage } from "./usage/google-ai-plan.js";
 import { getDeepRelayUsage } from "./usage/deeprelay.js";
 import { getOpenDesignUsage } from "./usage/opendesign.js";
+import { getGapGptUsage } from "./usage/gapgpt.js";
 import {
   getIflowUsage,
   getOllamaUsage,
@@ -91,6 +92,7 @@ const USAGE_HANDLERS = {
   chatgpt: () => ({
     message: "OpenAI exposes no quota API for Sign in with ChatGPT. Check plan usage at https://chatgpt.com/settings/usage.",
   }),
+  gapgpt: (c) => getGapGptUsage(c.accessToken || c.apiKey, c.proxyOptions),
 };
 
 // Qoder intl/CN share one usage path: PATs must be exchanged to a job token
