@@ -56,6 +56,7 @@ const executors = {
   kimi: new KimiExecutor(),
   codex: new CodexExecutor(),
   chatgpt: new ChatGptExecutor(),
+  gapgpt: new CodexExecutor("gapgpt"),
   cursor: new CursorExecutor(),
   cu: new CursorExecutor(), // Alias for cursor
   vertex: new VertexExecutor("vertex"),
