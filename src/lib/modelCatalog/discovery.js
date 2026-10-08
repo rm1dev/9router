@@ -285,6 +285,19 @@ const PROVIDER_MODELS_CONFIG = {
     headers: { Accept: "application/json", originator: "codex_cli_rs" },
     parseResponse: parseCodexModels,
   },
+  gapgpt: {
+    ...createOpenAIModelsConfig("https://api.gapgpt.app/v1/models"),
+    headers: { "Content-Type": "application/json", Accept: "application/json", originator: "codex_cli_rs" },
+    parseResponse: (data) => parseOpenAIStyleModels(data).filter((m) => {
+      const id = m.id || m.name || "";
+      if (id.startsWith("gpt-image-") || id.includes("-compaction") ||
+          id.includes("-openai-compact") || id.includes("-embed")) {
+        return false;
+      }
+      const endpoints = m.supported_endpoint_types || [];
+      return endpoints.includes("openai");
+    }),
+  },
   antigravity: {
     url: `${ANTIGRAVITY_IDE_BASE_URL}/v1internal:fetchAvailableModels`,
     method: "POST",
@@ -605,7 +618,7 @@ const PROVIDER_MODELS_CONFIG = {
 };
 
 
-const REFRESHABLE = new Set(["claude", "codex", "antigravity", "gemini-cli", "kimi", "xai"]);
+const REFRESHABLE = new Set(["claude", "codex", "gapgpt", "antigravity", "gemini-cli", "kimi", "xai"]);
 const MODEL_FIELDS = [
   "upstreamModelId", "quotaFamily", "contextLength", "maxOutputTokens", "rateMultiplier", "description",
   "isVL", "isReasoning", "provider", "contextLengthInMaxMode", "supportsTools", "supportsImages",
