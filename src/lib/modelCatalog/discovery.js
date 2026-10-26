@@ -298,6 +298,13 @@ const PROVIDER_MODELS_CONFIG = {
       return endpoints.includes("openai");
     }),
   },
+  "gapgpt-web": {
+    customResolver: async () => {
+      const { fetchLiveGapGptWebModels } = await import("open-sse/services/gapgptWebModels.js");
+      const models = await fetchLiveGapGptWebModels();
+      return { models };
+    },
+  },
   antigravity: {
     url: `${ANTIGRAVITY_IDE_BASE_URL}/v1internal:fetchAvailableModels`,
     method: "POST",
