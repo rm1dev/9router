@@ -89,6 +89,7 @@ async function falImageToBase64(image) {
 }
 
 export default {
+  supportsReferenceImages: true,
   buildUrl: (model, creds, body) => {
     const override = customBaseUrl(creds);
     if (override) {
