@@ -157,6 +157,7 @@ import p158 from "./qwencloud.js";
 import p159 from "./desearch.js";
 import p160 from "./google-ai-plan.js";
 import p161 from "./chatgpt.js";
+import p162 from "./notion-web.js";
 export default [
   p0,
   p1,
@@ -314,4 +315,5 @@ export default [
   p159,
   p160,
   p161,
+  p162,
 ];
