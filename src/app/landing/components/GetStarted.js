@@ -83,8 +83,8 @@ export default function GetStarted() {
                 
                 <div className="text-white/60 text-xs">
                   <span className="text-purple-400">Data Location:</span><br/>
-                  <span className="text-white/50">  macOS/Linux:</span> ~/.9router/db/data.sqlite<br/>
-                  <span className="text-white/50">  Windows:</span> %APPDATA%/9router/db/data.sqlite
+                  <span className="text-white/50">  macOS/Linux:</span> ~/.98router/db/data.sqlite<br/>
+                  <span className="text-white/50">  Windows:</span> %APPDATA%/98router/db/data.sqlite
                 </div>
               </div>
             </div>
