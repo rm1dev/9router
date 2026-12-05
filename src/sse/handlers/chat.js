@@ -10,6 +10,8 @@ import {
 import { handleAntigravityQuotaError, clearAntigravityStrikes } from "../services/antigravityQuota.js";
 import { getSettings } from "@/lib/localDb";
 import { getModelInfo, getComboModels } from "../services/model.js";
+import { getComboSkillPrompt } from "../services/comboSkills.js";
+import { getComboSavers } from "../services/comboSavers.js";
 import { handleChatCore } from "open-sse/handlers/chatCore.js";
 import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
 import { getTransform as getPxpipeTransform } from "@/lib/pxpipe/loader.js";
@@ -137,6 +139,9 @@ export async function handleChat(request, clientRawRequest = null) {
   // Check if model is a combo (has multiple models with fallback)
   const comboModels = await getComboModels(modelStr);
   if (comboModels) {
+    // Agent skills attached to this combo ride in the system prompt, in order.
+    const skillPrompt = await getComboSkillPrompt(modelStr);
+    const comboOverrides = await getComboSavers(modelStr);
     // Check for combo-specific strategy first, fallback to global
     const comboStrategies = settings.comboStrategies || {};
     const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
@@ -155,7 +160,7 @@ export async function handleChat(request, clientRawRequest = null) {
             const { tools, tool_choice, ...cleanBody } = clientRawRequest.body || {};
             cleanRawReq = { ...clientRawRequest, body: cleanBody };
           }
-          return handleSingleModelChat(b, m, cleanRawReq, request, apiKey);
+          return handleSingleModelChat(b, m, cleanRawReq, request, apiKey, null, skillPrompt, comboOverrides);
         },
         log,
         comboName: modelStr,
@@ -171,7 +176,7 @@ export async function handleChat(request, clientRawRequest = null) {
       body,
       models: augmentedModels,
       handleSingleModel: withCapacityAdapterStripping(
-        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey),
+        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, null, skillPrompt, comboOverrides),
         adapterAdded
       ),
       log,
@@ -218,13 +223,17 @@ export async function handleChat(request, clientRawRequest = null) {
 /**
  * Handle single model chat request
  */
-async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, requestedModel = null) {
+async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, requestedModel = null, extraPrompt = "", inheritedSavers = null) {
   const modelInfo = await getModelInfo(modelStr);
 
   // If provider is null, this might be a combo name - check and handle
   if (!modelInfo.provider) {
     const comboModels = await getComboModels(modelStr);
     if (comboModels) {
+      // Nested combo: its own skills stack after any prompt inherited from the outer one.
+      const skillPrompt = [extraPrompt, await getComboSkillPrompt(modelStr)].filter(Boolean).join("\n\n");
+      // Nested combo: its own saver overrides win over the outer combo's.
+      const comboOverrides = { ...(inheritedSavers || {}), ...(await getComboSavers(modelStr)) };
       const chatSettings = await getSettings();
       // Check for combo-specific strategy first, fallback to global
       const comboStrategies = chatSettings.comboStrategies || {};
@@ -248,7 +257,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
               const { tools, tool_choice, ...cleanBody } = clientRawRequest.body || {};
               cleanRawReq = { ...clientRawRequest, body: cleanBody };
             }
-            return handleSingleModelChat(b, m, cleanRawReq, request, apiKey);
+            return handleSingleModelChat(b, m, cleanRawReq, request, apiKey, null, skillPrompt, comboOverrides);
           },
           log,
           comboName: modelStr,
@@ -266,7 +275,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         body,
         models: augmentedModels,
         handleSingleModel: withCapacityAdapterStripping(
-          (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey),
+          (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, null, skillPrompt, comboOverrides),
           adapterAdded
         ),
         log,
@@ -356,12 +365,20 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       headroomUrl: chatSettings.headroomUrl || DEFAULT_HEADROOM_URL,
       headroomCompressUserMessages: !!chatSettings.headroomCompressUserMessages,
       headroomTimeoutMs: chatSettings.headroomTimeoutMs,
-      cavemanEnabled: !!chatSettings.cavemanEnabled,
-      cavemanLevel: chatSettings.cavemanLevel || "full",
-      ponytailEnabled: !!chatSettings.ponytailEnabled,
-      ponytailLevel: chatSettings.ponytailLevel || "full",
-      customPromptEnabled: !!chatSettings.customPromptEnabled,
-      customPrompt: promptPreset?.system ?? chatSettings.customPrompt ?? "",
+      // A combo-level override replaces the global switch for this request only.
+      cavemanEnabled: inheritedSavers?.caveman?.enabled ?? !!chatSettings.cavemanEnabled,
+      cavemanLevel: inheritedSavers?.caveman?.level || chatSettings.cavemanLevel || "full",
+      ponytailEnabled: inheritedSavers?.ponytail?.enabled ?? !!chatSettings.ponytailEnabled,
+      ponytailLevel: inheritedSavers?.ponytail?.level || chatSettings.ponytailLevel || "full",
+      // Combo skills are appended after the global custom prompt, so a combo
+      // with no skills keeps the previous behaviour exactly.
+      customPromptEnabled: !!(chatSettings.customPromptEnabled || (extraPrompt && extraPrompt.trim())),
+      customPrompt: [
+        chatSettings.customPromptEnabled ? (promptPreset?.system ?? chatSettings.customPrompt ?? "") : "",
+        extraPrompt,
+      ]
+        .filter((part) => part && part.trim())
+        .join("\n\n"),
       customPromptPairs: promptPreset?.pairs,
       reaAllowEnabled: !!chatSettings.reaAllowEnabled,
       pxpipeEnabled: !!chatSettings.pxpipeEnabled,
