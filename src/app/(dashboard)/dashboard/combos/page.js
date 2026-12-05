@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -10,6 +11,7 @@ import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { useModelCaps } from "@/shared/hooks/useModelCaps";
 import { aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { resolveProviderId, AI_PROVIDERS } from "@/shared/constants/providers";
+import { COMBO_SAVERS, normalizeComboSavers } from "@/shared/utils/comboSavers.js";
 
 // Validate combo name: only a-z, A-Z, 0-9, -, _
 const VALID_NAME_REGEX = /^[a-zA-Z0-9_.\-]+$/;
@@ -706,6 +708,19 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], cop
               {combo.models.length > 3 && (
                 <span className="text-[10px] text-text-muted">+{combo.models.length - 3} more</span>
               )}
+              {combo.skills?.length > 0 && (
+                <Badge variant="primary" size="sm" icon="extension">
+                  {combo.skills.length}
+                </Badge>
+              )}
+              {Object.entries(COMBO_SAVERS).some(([key]) => combo.savers?.[key]?.enabled) && (
+                <Badge variant="default" size="sm" icon="compress">
+                  {Object.entries(COMBO_SAVERS)
+                    .filter(([key]) => combo.savers?.[key]?.enabled)
+                    .map(([, def]) => def.label)
+                    .join(" + ")}
+                </Badge>
+              )}
             </div>
             {comboCaps && (
               <div className="mt-1 flex items-center gap-2 text-[10px] text-text-muted">
@@ -1177,6 +1192,66 @@ function ModelItem({ id, index, model, isFirst, isLast, onEdit, onMoveUp, onMove
   );
 }
 
+function SkillItem({ skill, index, isFirst, isLast, onMoveUp, onMoveDown, onRemove }) {
+  const { attributes, listeners, setNodeRef, transform, isDragging } = useSortable({ id: skill.id });
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    opacity: isDragging ? 0.4 : 1,
+    zIndex: isDragging ? 999 : undefined,
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={`group flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 bg-black/[0.02] hover:bg-black/[0.04] dark:bg-white/[0.02] dark:hover:bg-white/[0.04] transition-colors ${isDragging ? "shadow-md ring-1 ring-primary/30" : ""}`}
+    >
+      <button
+        {...attributes}
+        {...listeners}
+        type="button"
+        className="cursor-grab touch-none p-0.5 rounded text-text-muted hover:text-primary active:cursor-grabbing shrink-0"
+        title="Drag to reorder"
+      >
+        <span className="material-symbols-outlined text-[14px]">drag_indicator</span>
+      </button>
+
+      <span className="text-[10px] font-medium text-text-muted w-3 text-center shrink-0">{index + 1}</span>
+
+      <div className="min-w-0 flex-1 truncate px-1.5 py-0.5 text-xs text-text-main" title={skill.description || skill.name}>
+        {skill.name}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-0.5">
+        <button
+          onClick={onMoveUp}
+          disabled={isFirst}
+          className={`p-0.5 rounded ${isFirst ? "text-text-muted/20 cursor-not-allowed" : "text-text-muted hover:text-primary hover:bg-black/5 dark:hover:bg-white/5"}`}
+          title="Move up"
+        >
+          <span className="material-symbols-outlined text-[12px]">arrow_upward</span>
+        </button>
+        <button
+          onClick={onMoveDown}
+          disabled={isLast}
+          className={`p-0.5 rounded ${isLast ? "text-text-muted/20 cursor-not-allowed" : "text-text-muted hover:text-primary hover:bg-black/5 dark:hover:bg-white/5"}`}
+          title="Move down"
+        >
+          <span className="material-symbols-outlined text-[12px]">arrow_downward</span>
+        </button>
+      </div>
+
+      <button
+        onClick={onRemove}
+        className="p-0.5 hover:bg-red-500/10 rounded text-text-muted hover:text-red-500 transition-all"
+        title="Remove"
+      >
+        <span className="material-symbols-outlined text-[12px]">close</span>
+      </button>
+    </div>
+  );
+}
+
 function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindFilter = null }) {
   // Initialize state with combo values - key prop on parent handles reset on remount
   const [name, setName] = useState(combo?.name || "");
@@ -1185,6 +1260,11 @@ function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindF
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState("");
   const [modelAliases, setModelAliases] = useState({});
+  const [skills, setSkills] = useState(combo?.skills || []);
+  const [availableSkills, setAvailableSkills] = useState([]);
+  const [skillsLoaded, setSkillsLoaded] = useState(false);
+  const [showSkillPicker, setShowSkillPicker] = useState(false);
+  const [savers, setSavers] = useState(combo?.savers || {});
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -1205,12 +1285,28 @@ function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindF
     }
   };
 
+  // Ids whose skill was deleted elsewhere resolve to nothing: they are dropped from the
+  // list and re-pruned from the payload, so a stale id never renders as a bare uuid.
+  const skillsById = new Map(availableSkills.map((s) => [s.id, s]));
+  const attachedSkills = skills.map((id) => skillsById.get(id)).filter(Boolean);
+
+  const handleSkillDragEnd = (event) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const ids = attachedSkills.map((s) => s.id);
+    const oldIndex = ids.indexOf(active.id);
+    const newIndex = ids.indexOf(over.id);
+    if (oldIndex !== -1 && newIndex !== -1) setSkills(arrayMove(ids, oldIndex, newIndex));
+  };
+
   const fetchModalData = async () => {
     try {
-      const aliasesRes = await fetch("/api/models/alias");
-      if (!aliasesRes.ok) return;
-      const aliasesData = await aliasesRes.json();
-      setModelAliases(aliasesData.aliases || {});
+      const [aliasesRes, skillsRes] = await Promise.all([fetch("/api/models/alias"), fetch("/api/skills")]);
+      if (aliasesRes.ok) setModelAliases((await aliasesRes.json()).aliases || {});
+      if (skillsRes.ok) {
+        setAvailableSkills((await skillsRes.json()).skills || []);
+        setSkillsLoaded(true);
+      }
     } catch (error) {
       console.error("Error fetching modal data:", error);
     }
@@ -1268,10 +1364,44 @@ function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindF
     setModels(newModels);
   };
 
+  const handleAddSkill = (id) => {
+    if (!skills.includes(id)) setSkills([...skills, id]);
+  };
+
+  // Every skill mutation writes back resolved ids only, which prunes stale ids in place.
+  const applySkillOrder = (list) => setSkills(list.map((s) => s.id));
+
+  const handleSkillMove = (index, delta) => {
+    const target = index + delta;
+    if (target < 0 || target >= attachedSkills.length) return;
+    const next = [...attachedSkills];
+    [next[index], next[target]] = [next[target], next[index]];
+    applySkillOrder(next);
+  };
+
+  const handleRemoveSkill = (index) => {
+    applySkillOrder(attachedSkills.filter((_, i) => i !== index));
+  };
+
+  const setSaver = (key, entry) => {
+    setSavers((prev) => {
+      const next = { ...prev };
+      if (entry) next[key] = entry;
+      else delete next[key];
+      return next;
+    });
+  };
+
   const handleSave = async () => {
     if (!validateName(name)) return;
     setSaving(true);
-    await onSave({ name: name.trim(), models });
+    // Until /api/skills answers, ids cannot be resolved — save them untouched rather than wiping them.
+    await onSave({
+      name: name.trim(),
+      models,
+      skills: skillsLoaded ? attachedSkills.map((s) => s.id) : skills,
+      savers: normalizeComboSavers(savers),
+    });
     setSaving(false);
   };
 
@@ -1345,6 +1475,83 @@ function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindF
             </button>
           </div>
 
+          {/* Skills */}
+          <div>
+            <label className="text-sm font-medium mb-1.5 block">Skills</label>
+
+            {attachedSkills.length === 0 ? (
+              <div className="text-center py-4 border border-dashed border-black/10 dark:border-white/10 rounded-lg bg-black/[0.01] dark:bg-white/[0.01]">
+                <span className="material-symbols-outlined text-text-muted text-xl mb-1">extension</span>
+                <p className="text-xs text-text-muted">No skills attached — this combo sends no skill prompt</p>
+              </div>
+            ) : (
+              <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleSkillDragEnd} modifiers={[restrictToVerticalAxis, restrictToParentElement]}>
+                <SortableContext items={attachedSkills.map((s) => s.id)} strategy={verticalListSortingStrategy}>
+                  <div className="flex max-h-[40vh] min-w-0 flex-col gap-1 overflow-y-auto sm:max-h-[240px]">
+                    {attachedSkills.map((skill, index) => (
+                      <SkillItem
+                        key={skill.id}
+                        skill={skill}
+                        index={index}
+                        isFirst={index === 0}
+                        isLast={index === attachedSkills.length - 1}
+                        onMoveUp={() => handleSkillMove(index, -1)}
+                        onMoveDown={() => handleSkillMove(index, 1)}
+                        onRemove={() => handleRemoveSkill(index)}
+                      />
+                    ))}
+                  </div>
+                </SortableContext>
+              </DndContext>
+            )}
+
+            <button
+              onClick={() => setShowSkillPicker(true)}
+              className="w-full mt-2 py-2 border border-dashed border-black/10 dark:border-white/10 rounded-lg text-xs text-primary font-medium hover:text-primary hover:border-primary/50 transition-colors flex items-center justify-center gap-1"
+            >
+              <span className="material-symbols-outlined text-[16px]">add</span>
+              Add Skill
+            </button>
+          </div>
+
+          {/* Token Savers */}
+          <div>
+            <label className="text-sm font-medium mb-1.5 block">Token Savers</label>
+            <div className="flex flex-col gap-2">
+              {Object.entries(COMBO_SAVERS).map(([key, def]) => {
+                const entry = savers[key];
+                const enabled = entry?.enabled === true;
+                return (
+                  <div key={key} className="flex flex-col gap-2 rounded-lg border border-black/10 p-2.5 dark:border-white/10 sm:flex-row sm:items-center sm:justify-between">
+                    <label className="flex items-center gap-2 text-sm font-medium cursor-pointer select-none">
+                      <Toggle
+                        checked={enabled}
+                        onChange={(v) => setSaver(key, v ? { enabled: true, level: entry?.level || def.defaultLevel } : null)}
+                        aria-label={`Override global ${def.label} setting for this combo`}
+                      />
+                      <span>{def.label}</span>
+                      <span className="text-[10px] font-normal text-text-muted">Use for this combo only</span>
+                    </label>
+                    {enabled && (
+                      <div className="w-full sm:w-40">
+                        <Select
+                          options={def.levels.map((level) => ({ value: level, label: level }))}
+                          value={entry.level || def.defaultLevel}
+                          onChange={(e) => setSaver(key, { enabled: true, level: e.target.value })}
+                          selectClassName="py-1.5 text-xs"
+                          aria-label={`${def.label} level`}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-1 text-[10px] text-text-muted">
+              Overrides apply only to requests routed through this combo; off inherits the global setting.
+            </p>
+          </div>
+
           {/* Actions */}
           <div className="flex flex-col gap-2 pt-1 sm:flex-row">
             <Button onClick={onClose} variant="ghost" fullWidth size="sm">
@@ -1377,6 +1584,45 @@ function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindF
           closeOnSelect={false}
         />
       )}
+
+      {/* Skill picker — stays open so several skills can be appended in pick order */}
+      <Modal isOpen={showSkillPicker} onClose={() => setShowSkillPicker(false)} title="Add Skill to Combo">
+        {(() => {
+          const remaining = availableSkills.filter((s) => !skills.includes(s.id));
+          if (remaining.length === 0) {
+            return (
+              <p className="py-4 text-center text-xs text-text-muted">
+                {availableSkills.length === 0
+                  ? "No skills yet — create one on the Skills page"
+                  : "Every available skill is already attached"}
+              </p>
+            );
+          }
+          return (
+            <div className="flex max-h-[50vh] flex-col gap-1 overflow-y-auto">
+              {remaining.map((skill) => (
+                <label
+                  key={skill.id}
+                  className="flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 hover:bg-black/[0.04] dark:hover:bg-white/[0.04]"
+                >
+                  <input
+                    type="checkbox"
+                    checked={false}
+                    onChange={() => handleAddSkill(skill.id)}
+                    className="mt-0.5 h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs font-medium text-text-main">{skill.name}</span>
+                    {skill.description && (
+                      <span className="block truncate text-[11px] text-text-muted">{skill.description}</span>
+                    )}
+                  </span>
+                </label>
+              ))}
+            </div>
+          );
+        })()}
+      </Modal>
     </>
   );
 }
