@@ -42,6 +42,10 @@ export async function PUT(request, { params }) {
     }
     
     // Capture previous name to invalidate rotation state on rename
+    if ("savers" in body && (body.savers === null || typeof body.savers !== "object" || Array.isArray(body.savers))) {
+      return NextResponse.json({ error: "savers must be an object" }, { status: 400 });
+    }
+
     const prev = await getComboById(id);
     const combo = await updateCombo(id, body);
     

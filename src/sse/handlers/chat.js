@@ -11,6 +11,8 @@ import { handleAntigravityQuotaError, clearAntigravityStrikes } from "../service
 import { getSettings } from "@/lib/localDb";
 import { getCombos } from "@/lib/db/index.js";
 import { getModelInfo, getComboModels } from "../services/model.js";
+import { getComboSkillPrompt } from "../services/comboSkills.js";
+import { getComboSavers } from "../services/comboSavers.js";
 import { handleChatCore } from "open-sse/handlers/chatCore.js";
 import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
 import { getTransform as getPxpipeTransform } from "@/lib/pxpipe/loader.js";
@@ -179,7 +181,12 @@ async function handleChatCombo(body, modelStr, comboModels, context) {
     comboLookup = Object.fromEntries((await getCombos()).map((c) => [c.name, c.models]));
   }
   const capabilityRank = required.size ? createCapabilityRanker(required, comboLookup, path) : null;
-  const child = { ...context, path, comboLookup, deferUnsupported: null };
+  // Agent skills attached to this combo ride in the system prompt, in order.
+  // Nested combo: its own skills stack after any prompt inherited from the outer one.
+  const extraPrompt = [context.extraPrompt, await getComboSkillPrompt(modelStr)].filter(Boolean).join("\n\n");
+  // Nested combo: its own saver overrides win over the outer combo's.
+  const inheritedSavers = { ...(context.inheritedSavers || {}), ...(await getComboSavers(modelStr)) };
+  const child = { ...context, path, comboLookup, deferUnsupported: null, extraPrompt, inheritedSavers };
   if (comboStrategy === "fusion") {
     const panel = [];
     const remaining = [];
@@ -249,7 +256,7 @@ async function handleChatCombo(body, modelStr, comboModels, context) {
 }
 
 async function handleSingleModelChat(body, modelStr, context, requestedModel = null) {
-  const { clientRawRequest, request, apiKey, comboLookup, path } = context;
+  const { clientRawRequest, request, apiKey, comboLookup, path, extraPrompt = "", inheritedSavers = null } = context;
   if (path?.has(modelStr)) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Circular combo reference");
   if (comboLookup && Object.hasOwn(comboLookup, modelStr) && !modelStr.includes("/")) {
     return handleChatCombo(body, modelStr, comboLookup[modelStr], context);
@@ -328,12 +335,20 @@ async function handleSingleModelChat(body, modelStr, context, requestedModel = n
       headroomUrl: chatSettings.headroomUrl || DEFAULT_HEADROOM_URL,
       headroomCompressUserMessages: !!chatSettings.headroomCompressUserMessages,
       headroomTimeoutMs: chatSettings.headroomTimeoutMs,
-      cavemanEnabled: !!chatSettings.cavemanEnabled,
-      cavemanLevel: chatSettings.cavemanLevel || "full",
-      ponytailEnabled: !!chatSettings.ponytailEnabled,
-      ponytailLevel: chatSettings.ponytailLevel || "full",
-      customPromptEnabled: !!chatSettings.customPromptEnabled,
-      customPrompt: promptPreset?.system ?? chatSettings.customPrompt ?? "",
+      // A combo-level override replaces the global switch for this request only.
+      cavemanEnabled: inheritedSavers?.caveman?.enabled ?? !!chatSettings.cavemanEnabled,
+      cavemanLevel: inheritedSavers?.caveman?.level || chatSettings.cavemanLevel || "full",
+      ponytailEnabled: inheritedSavers?.ponytail?.enabled ?? !!chatSettings.ponytailEnabled,
+      ponytailLevel: inheritedSavers?.ponytail?.level || chatSettings.ponytailLevel || "full",
+      // Combo skills are appended after the global custom prompt, so a combo
+      // with no skills keeps the previous behaviour exactly.
+      customPromptEnabled: !!(chatSettings.customPromptEnabled || (extraPrompt && extraPrompt.trim())),
+      customPrompt: [
+        chatSettings.customPromptEnabled ? (promptPreset?.system ?? chatSettings.customPrompt ?? "") : "",
+        extraPrompt,
+      ]
+        .filter((part) => part && part.trim())
+        .join("\n\n"),
       customPromptPairs: promptPreset?.pairs,
       reaAllowEnabled: !!chatSettings.reaAllowEnabled,
       pxpipeEnabled: !!chatSettings.pxpipeEnabled,
