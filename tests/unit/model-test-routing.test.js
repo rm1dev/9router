@@ -44,6 +44,19 @@ describe("model test route kind routing", () => {
     global.fetch = originalFetch;
   });
 
+  it("uses the IPv6 listener for Windows development self-requests", async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "development";
+    try {
+      const { getInternalBaseUrl } = await import("../../src/app/api/models/test/ping.js");
+      const host = process.platform === "win32" ? "[::1]" : "127.0.0.1";
+      expect(getInternalBaseUrl()).toBe(`http://${host}:${process.env.PORT || 20128}`);
+    } finally {
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousNodeEnv;
+    }
+  });
+
   it("routes image model tests to /api/v1/images/generations", async () => {
     const { POST } = await import("../../src/app/api/models/test/route.js");
 

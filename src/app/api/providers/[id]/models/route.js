@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getProviderConnectionById } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
+import { GITHUB_COPILOT } from "open-sse/config/appConstants.js";
 import { GEMINI_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
 import { refreshGoogleToken, refreshCodexToken, refreshGapgptToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveOllamaLocalHost } from "open-sse/config/providers.js";
@@ -284,9 +285,8 @@ const PROVIDER_MODELS_CONFIG = {
     authHeader: "Authorization",
     authPrefix: "Bearer ",
     parseResponse: (data) => {
-      if (!data?.data) return [];
       // Filter out embeddings, non-chat models, and disabled models
-      return data.data
+      const models = (Array.isArray(data?.data) ? data.data : [])
         .filter(m => m.capabilities?.type === "chat")
         .filter(m => m.policy?.state !== "disabled") // Only return explicitly enabled models
         .map(m => ({
@@ -296,6 +296,10 @@ const PROVIDER_MODELS_CONFIG = {
           capabilities: m.capabilities,
           isDefault: m.model_picker_enabled === true
         }));
+      if (!models.some(model => model.id === GITHUB_COPILOT.AUTO_MODEL_ID)) {
+        models.push({ id: GITHUB_COPILOT.AUTO_MODEL_ID, name: "Auto" });
+      }
+      return models;
     }
   },
   openai: createOpenAIModelsConfig("https://api.openai.com/v1/models"),

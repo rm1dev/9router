@@ -82,6 +82,7 @@ export default {
     { id: "gemini-4-argon", name: "Gemini 4 Argon" },
     { id: "kimi-k3", name: "Kimi K3" },
     { id: "mai-code-1.1-flash", name: "MAI-Code-1.1-Flash" },
+    { id: "auto", name: "Auto" },
     { id: "text-embedding-3-small", name: "Text Embedding 3 Small (GitHub)", kind: "embedding" },
     { id: "text-embedding-ada-002", name: "Text Embedding Ada 002 (GitHub)", kind: "embedding" },
   ],
