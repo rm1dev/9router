@@ -25,6 +25,11 @@ describe("GitHub Copilot fallback catalog", () => {
     expect(getDefaultModel("gh")).toBe("gpt-5-mini");
   });
 
+  it("offers GitHub Copilot Auto as a selectable model", () => {
+    expect(isValidModel("gh", "auto")).toBe(true);
+    expect(getModelsByProviderId("github").some((model) => model.id === "auto")).toBe(true);
+  });
+
   it.each(["gpt-5.2", "claude-opus-4.5", "gemini-2.5-pro"])(
     "does not offer retired model %s as a fallback", (id) => {
       expect(isValidModel("gh", id)).toBe(false);

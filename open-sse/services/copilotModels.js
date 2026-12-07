@@ -75,6 +75,9 @@ function expandCatalog(raw) {
     seen.add(id);
     models.push({ id, name: m.name || id });
   }
+  if (!seen.has(GITHUB_COPILOT.AUTO_MODEL_ID)) {
+    models.push({ id: GITHUB_COPILOT.AUTO_MODEL_ID, name: "Auto" });
+  }
   return models;
 }
 

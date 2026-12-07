@@ -35,7 +35,7 @@ export class GithubExecutor extends BaseExecutor {
 
   buildHeaders(credentials, stream = true) {
     const token = credentials.copilotToken || credentials.accessToken;
-    return {
+    const headers = {
       "Authorization": `Bearer ${token}`,
       "Content-Type": "application/json",
       "copilot-integration-id": "vscode-chat",
@@ -43,7 +43,9 @@ export class GithubExecutor extends BaseExecutor {
       "editor-plugin-version": `copilot-chat/${GITHUB_COPILOT.COPILOT_CHAT_VERSION}`,
       "user-agent": GITHUB_COPILOT.USER_AGENT,
       "openai-intent": "conversation-panel",
-      "x-github-api-version": GITHUB_COPILOT.API_VERSION,
+      "x-github-api-version": credentials.copilotSessionToken
+        ? GITHUB_COPILOT.AUTO_API_VERSION
+        : GITHUB_COPILOT.API_VERSION,
       "x-request-id": crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       "x-vscode-user-agent-library-version": "electron-fetch",
       "X-Initiator": "user",
@@ -51,6 +53,134 @@ export class GithubExecutor extends BaseExecutor {
       "anthropic-version": ANTHROPIC_API_VERSION,
       "Accept": stream ? "text/event-stream" : "application/json"
     };
+    if (credentials.copilotSessionToken) {
+      headers["Copilot-Session-Token"] = credentials.copilotSessionToken;
+    }
+    return headers;
+  }
+
+  isAutoModel(model) {
+    return typeof model === "string" && model.trim().toLowerCase() === GITHUB_COPILOT.AUTO_MODEL_ID;
+  }
+
+  async resolveAutoModel({ credentials, signal, log, proxyOptions = null, onCredentialsRefreshed }) {
+    const url = this.config.baseUrl.replace(/\/chat\/completions\/?$/i, "/models/session");
+
+    let requestCredentials = credentials;
+    if (this.needsRefresh(credentials)) {
+      const refreshed = await this.refreshCredentials(credentials, log, proxyOptions);
+      if (refreshed) {
+        requestCredentials = {
+          ...credentials,
+          ...refreshed,
+          providerSpecificData: {
+            ...(credentials.providerSpecificData || {}),
+            ...(refreshed.providerSpecificData || {}),
+          },
+        };
+        if (typeof onCredentialsRefreshed === "function") {
+          try {
+            await onCredentialsRefreshed(refreshed);
+          } catch (error) {
+            log?.warn?.("GITHUB", `Auto token refresh persistence failed: ${error?.message || error}`);
+          }
+        }
+      }
+    }
+
+    const requestBody = { auto_mode: { model_hints: [GITHUB_COPILOT.AUTO_MODEL_ID] } };
+    const headers = this.buildHeaders(requestCredentials, false);
+    headers.Accept = "application/json";
+    headers["x-github-api-version"] = GITHUB_COPILOT.AUTO_API_VERSION;
+
+    const timeoutController = new AbortController();
+    const timeout = setTimeout(
+      () => timeoutController.abort(new Error("Copilot Auto selection timed out")),
+      this.config.timeoutMs || 15_000
+    );
+    const autoSignal = signal
+      ? AbortSignal.any([signal, timeoutController.signal])
+      : timeoutController.signal;
+
+    let response;
+    try {
+      response = await proxyAwareFetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(requestBody),
+        signal: autoSignal,
+      }, proxyOptions);
+    } catch (error) {
+      clearTimeout(timeout);
+      throw error;
+    }
+    clearTimeout(timeout);
+
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      return {
+        ok: false,
+        status: response.status,
+        message: `GitHub Copilot Auto selection failed (${response.status})${detail ? `: ${detail}` : ""}`,
+        response: new Response(detail, { status: response.status, headers: response.headers }),
+        url,
+        headers,
+        transformedBody: requestBody,
+        credentials: requestCredentials,
+      };
+    }
+
+    const selection = await response.json();
+    const rawSelectedModel = typeof selection?.selected_model === "string"
+      ? selection.selected_model
+      : selection?.selected_model?.id;
+    const rawSessionToken = selection?.session_token;
+    const selectedModel = typeof rawSelectedModel === "string" ? rawSelectedModel.trim() : "";
+    const sessionToken = typeof rawSessionToken === "string" ? rawSessionToken.trim() : "";
+    if (!selectedModel || this.isAutoModel(selectedModel) || !sessionToken) {
+      return {
+        ok: false,
+        status: 502,
+        message: "GitHub Copilot Auto returned an invalid model selection",
+        url,
+        headers,
+        transformedBody: requestBody,
+        credentials: requestCredentials,
+      };
+    }
+
+    log?.debug?.("GITHUB", `Auto selected ${selectedModel}`);
+    return {
+      ok: true,
+      decision: {
+        model: selectedModel,
+        sessionToken,
+      },
+      credentials: requestCredentials,
+    };
+  }
+
+  async executeAutoModel(options) {
+    const resolution = await this.resolveAutoModel(options);
+    if (!resolution.ok) {
+      return {
+        response: resolution.response || new Response(JSON.stringify({
+          error: { message: resolution.message },
+        }), { status: resolution.status, headers: { "Content-Type": "application/json" } }),
+        url: resolution.url,
+        headers: resolution.headers,
+        transformedBody: resolution.transformedBody,
+      };
+    }
+    return this.execute({
+      ...options,
+      model: resolution.decision.model,
+      body: { ...options.body, model: resolution.decision.model },
+      credentials: {
+        ...resolution.credentials,
+        copilotSessionToken: resolution.decision.sessionToken,
+      },
+    });
   }
 
   // Sanitize messages for GitHub Copilot /chat/completions endpoint (gpt/gemini/grok models —
@@ -121,7 +251,20 @@ export class GithubExecutor extends BaseExecutor {
   }
 
   async execute(options) {
-    const { model, log } = options;
+    const { model, log, credentials } = options;
+
+    if (this.isAutoModel(model)) {
+      return this.executeAutoModel(options);
+    }
+
+    // Auto session tokens are only accepted on the model's supported endpoint.
+    // Free accounts expose Auto through Responses; Claude uses the Messages API.
+    if (credentials?.copilotSessionToken) {
+      if (this.isClaudeModel(model)) {
+        return this.executeWithMessagesEndpoint(options);
+      }
+      return this.executeWithResponsesEndpoint(options);
+    }
 
     // Claude models: route to Copilot's Anthropic-native /v1/messages shim — the only
     // Copilot endpoint that surfaces prompt-cache token counts for Claude. Detected by
@@ -166,7 +309,7 @@ export class GithubExecutor extends BaseExecutor {
 
   async executeWithResponsesEndpoint({ model, body, stream, credentials, signal, log, proxyOptions = null }) {
     const url = this.config.responsesUrl;
-    const headers = this.buildHeaders(credentials, stream);
+    const headers = this.buildHeaders(credentials, true);
 
     const transformedBody = openaiToOpenAIResponsesRequest(model, body, stream, credentials);
 

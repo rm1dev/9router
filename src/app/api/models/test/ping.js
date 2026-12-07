@@ -7,6 +7,13 @@ import { GAPGPT_IMAGE_GENERATION_TIMEOUT_MS, GAPGPT_IMAGE_DOWNLOAD_TIMEOUT_MS } 
 
 const CLI_TOKEN_SALT = "9r-cli-auth";
 
+export function getInternalBaseUrl() {
+  const host = process.platform === "win32" && process.env.NODE_ENV === "development"
+    ? "[::1]"
+    : "127.0.0.1";
+  return `http://${host}:${process.env.PORT || UPDATER_CONFIG.appPort}`;
+}
+
 function createSilentWavFile() {
   const sampleRate = 16000;
   const channels = 1;
@@ -56,7 +63,7 @@ async function getInternalHeaders() {
   return headers;
 }
 
-export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`) {
+export async function pingModelByKind(model, kind, baseUrl = getInternalBaseUrl()) {
   const headers = await getInternalHeaders();
   const start = Date.now();
 
